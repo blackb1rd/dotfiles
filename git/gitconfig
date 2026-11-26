@@ -5,9 +5,13 @@
 	editor = vim
 	autocrlf = input
 	# Built-in filesystem monitor + untracked cache: much faster `git status`
-	# and `git diff` on large repos (Git 2.37+, macOS & Linux).
+	# and `git diff` on large repos (Git 2.37+). The fsmonitor daemon is
+	# built in on macOS and Windows only; Linux has no built-in backend.
 	fsmonitor = true
 	untrackedCache = true
+	# Global ignore list (OS/editor junk, AI-agent local state, .env secrets).
+	# This is git's default location, spelled out so it's easy to find.
+	excludesFile = ~/.config/git/ignore
 [color]
 	ui = true
 [diff]
@@ -33,7 +37,10 @@
 	autoSetupRemote = true
 	followTags = true
 [help]
-	autocorrect = 1
+	# A typo like `git stauts` asks "Run 'status' instead? [y/N]" instead of
+	# running the guess outright. With no terminal (scripts, AI agents) it just
+	# errors out, so a mistyped command can never silently run a different one.
+	autocorrect = prompt
 # NOTE: `[http] sslverify = false` was removed — disabling TLS verification
 # globally exposes every fetch/push to MITM. If one host genuinely needs it
 # (self-signed cert), scope it instead of turning it off everywhere:
@@ -77,33 +84,113 @@
 	st = status -sb
 	sub = submodule
 	subinit = !git submodule update --init
-	subpull = !git submodule -q foreach git pull -q origin `git branch --show-current` --verbose
+	# Move every submodule to the tip of its remote branch, merging local work.
+	subpull = submodule update --remote --merge
 	ignored = ls-files --others -i --exclude-standard
 	re = reset --hard HEAD
-[branch "master"]
-	remote = origin
-	merge = master
-[branch "upstream"]
-	remote = upstream
-	merge = master
-[remote "origin"]
-	fetch = +refs/pull/*/head:refs/remotes/origin/pull/*
+
+	# --- everyday shortcuts --------------------------------------------------
+	# List every alias defined here.
+	aliases = !git config --get-regexp '^alias\\.' | sed 's/^alias\\.//' | sort
+	# Undo the last commit but keep its changes staged.
+	undo = reset --soft HEAD~1
+	# Fold the staged changes into the last commit, keeping its message.
+	amend = commit --amend --no-edit
+	# The last commit plus the files it touched.
+	last = log -1 --stat
+	# `git sw` alone: fuzzy-pick a local branch (fzf), most recent first,
+	# skipping branches already checked out here or in another worktree.
+	# `git sw <args>`: plain `git switch <args>`.
+	sw = "!f() { \
+		if [ $# -gt 0 ]; then git switch \"$@\"; return; fi; \
+		b=$(git branch --format='%(if)%(worktreepath)%(then)%(else)%(refname:short)%(end)' | grep . \
+			| fzf --height=40% --reverse --prompt='switch> ') \
+		&& git switch \"$b\"; \
+	}; f"
+	# Check out a GitHub PR by number: `git pr 123` (uses the gh CLI).
+	pr = !gh pr checkout
+	# Local branches whose upstream branch was deleted (typically merged PRs).
+	gone = "!git fetch -q --prune && git for-each-ref --format='%(refname:short) %(upstream:track)' refs/heads | awk '$2 == \"[gone]\" { print $1 }'"
+	# Delete those branches. -D because squash/rebase-merged branches never look
+	# "merged" to git; anything lost is still in `git reflog`.
+	prune-gone = "!git gone | xargs -r git branch -D"
+
+	# --- worktrees: one checkout per task or per AI agent, no stash juggling ---
+	# Works like `git br`: no args lists, a name creates.
+	#   git wt                   list worktrees
+	#   git wt <branch> [base]   check <branch> out into the sibling directory
+	#                            <repo>-<branch> and print its path, so
+	#                            `cd "$(git wt feat/x)"` works. The branch is
+	#                            reused if it exists locally, tracked if it only
+	#                            exists on a remote, else created from [base]
+	#                            (default HEAD). Already checked out somewhere?
+	#                            It just prints that path.
+	#   git wt remove <path>     git worktree's own subcommands (add, list, lock,
+	#                            move, prune, remove, repair, unlock) pass
+	#                            straight through.
+	wt = "!f() { \
+		case \"$1\" in \
+			'') git worktree list; return;; \
+			-*|add|list|lock|move|prune|remove|repair|unlock) git worktree \"$@\"; return;; \
+		esac; \
+		p=$(git worktree list --porcelain | awk -v b=\"branch refs/heads/$1\" '/^worktree /{w=substr($0,10)} $0==b{print w; exit}'); \
+		[ -n \"$p\" ] && { echo \"$p\"; return; }; \
+		top=$(git worktree list --porcelain | sed -n '1s/^worktree //p'); \
+		dir=\"$top-$(printf %s \"$1\" | tr / -)\"; \
+		if git show-ref --verify --quiet \"refs/heads/$1\" \
+			|| { [ -z \"$2\" ] && git for-each-ref --format='%(refname:lstrip=3)' refs/remotes | grep -qxF -- \"$1\"; }; \
+		then git worktree add \"$dir\" \"$1\" >&2; \
+		else git worktree add -b \"$1\" \"$dir\" \"${2:-HEAD}\" >&2; fi \
+		&& echo \"$dir\"; \
+	}; f"
+
+	# --- AI ------------------------------------------------------------------
+	# `git aici` = `git ci` with AI: Claude drafts a message for the STAGED
+	# changes, then you review it in the editor before it's committed (empty the
+	# message to abort). Extra args go to `git commit`, e.g. `git aici --no-verify`.
+	# Lockfile diffs are left out of the prompt (they still appear in --stat).
+	# Needs the `claude` CLI.
+	aici = "!f() { \
+		git diff --cached --quiet && { echo 'git aici: nothing staged' >&2; return 1; }; \
+		msg=$( { \
+			echo '## Recent commits (match their style)'; git log --oneline -15 2>/dev/null; echo; \
+			echo '## Staged changes'; git diff --cached --stat; echo; \
+			git diff --cached -- . ':(exclude)*.lock' ':(exclude)*-lock.json' ':(exclude)*-lock.yaml' | head -c 200000; \
+		} | claude -p --model haiku --tools '' --strict-mcp-config --no-session-persistence \
+			'Write a git commit message for the staged changes on stdin. Subject line: imperative mood, under 72 characters. If the change is not trivial, add a blank line and a short body explaining why. Output only the commit message, with no preamble and no code fences.' \
+		) || return 1; \
+		[ -n \"$msg\" ] || { echo 'git aici: claude returned an empty message' >&2; return 1; }; \
+		git commit -e -m \"$msg\" \"$@\"; \
+	}; f"
+
+# NOTE: a global `[remote "origin"] fetch = +refs/pull/*/head:...` was removed.
+# It fetched every PR of every repo (800+ refs in some), flooding `git branch -a`,
+# completion and fzf pickers, and it put an "origin" with no URL into every
+# fresh `git init`. Use `git pr <n>` to check out a single PR instead. The stale
+# refs/remotes/origin/pull/* disappear on each repo's next `git fetch` (prune).
+# The old global [branch "master"] / [branch "upstream"] tracking stanzas went
+# too: clone and push.autoSetupRemote set upstreams per repo.
 
 [url "ssh://git@github.com/"]
 	insteadOf = https://github.com/
-
-# vim: set ft=gitconfig noet:
 [url "git@github.com:"]
 	insteadOf = git://github.com/
+
+# HTTPS auth for GitHub via the gh CLI (`gh auth login`). Resolved from PATH:
+# `gh auth setup-git` hard-codes the path it ran from, and /usr/bin/gh doesn't
+# exist on macOS (Homebrew puts it in /opt/homebrew/bin).
+[credential "https://github.com"]
+	helper =
+	helper = !gh auth git-credential
+[credential "https://gist.github.com"]
+	helper =
+	helper = !gh auth git-credential
 
 # Machine-local overrides (signing key + gpgsign) live in an untracked file so
 # commits are signed only on machines that actually hold the key. Keeps this
 # shared/public config from breaking commits on boxes without the GPG key.
+# Kept LAST so anything in it overrides the settings above.
 [include]
 	path = ~/.gitconfig.local
-[credential "https://github.com"]
-	helper = 
-	helper = !/usr/bin/gh auth git-credential
-[credential "https://gist.github.com"]
-	helper = 
-	helper = !/usr/bin/gh auth git-credential
+
+# vim: set ft=gitconfig noet:

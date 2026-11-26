@@ -187,7 +187,7 @@ statusbar = {
   };
 };
 settings = {
-  core = { real_name = ""; user_name = "b0at"; nick = "b0at"; };
+  core = { real_name = "blackb1rd"; user_name = "b0at"; nick = "s4m3l0"; };
   "fe-text" = { actlist_sort = "refnum"; };
   "fe-common/core" = {
     theme = "xchat";
@@ -196,3 +196,4 @@ settings = {
   };
   "perl/core/scripts" = { nicklist_automode = "SCREEN"; };
 };
+logs = { };

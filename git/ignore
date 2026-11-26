@@ -1,0 +1,25 @@
+# Global gitignore: applies to every repo on the machine (core.excludesFile).
+# Only things personal to you or your tools belong here; anything a project's
+# other contributors also need ignored goes in that project's .gitignore.
+# Files that are already tracked are unaffected; `git add -f` overrides.
+
+# --- OS -----------------------------------------------------------------------
+.DS_Store
+._*
+
+# --- editors ------------------------------------------------------------------
+*.swp
+*.swo
+*~
+.netrwhist
+Session.vim
+
+# --- AI coding agents: per-user local state, never meant to be shared --------
+# Claude Code adds this exact line itself if it's missing, so keep it verbatim.
+**/.claude/settings.local.json
+CLAUDE.local.md
+
+# --- secrets: stop a blanket `git add -A` (yours or an agent's) committing them
+.env
+.env.local
+.env.*.local

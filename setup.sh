@@ -1136,6 +1136,8 @@ fi
 if [ -n "${all}" ] || [ -n "${dot}" ] ; then
   info "Install the git"
   installfile .gitconfig git/gitconfig
+  mkdirfolder .config/git
+  installfile .config/git/ignore git/ignore
   ok
 fi
 

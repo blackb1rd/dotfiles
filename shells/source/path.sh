@@ -8,8 +8,9 @@ export FLUTTER_GIT_URL="ssh://git@github.com/flutter/flutter.git"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
 # Prepend personal bin dirs once (idempotent -> no PATH bloat on nested shells);
-# ~/.cabal/bin is appended as a fallback.
-for _dir in "$HOME/bin" "$HOME/.local/bin" ; do
+# ~/.cabal/bin is appended as a fallback. Flutter is listed first so the personal
+# bin dirs still take precedence over it.
+for _dir in "$HOME/development/flutter/bin" "$HOME/bin" "$HOME/.local/bin" ; do
   [ -d "$_dir" ] || continue
   case ":$PATH:" in
     *":$_dir:"*) ;;
@@ -45,6 +46,13 @@ AddCurrentUserPath() {
           export ANDROID_HOME="$HOME/Library/Android/sdk"
           ;;
       esac
+      # env.conf's PATH was expanded with the Linux ANDROID_HOME, so add the SDK
+      # tool dirs for the real one (pathadd skips missing dirs and duplicates).
+      # cmdline-tools/latest/bin replaces the deprecated tools/bin.
+      for _sdk_dir in platform-tools emulator cmdline-tools/latest/bin ; do
+        pathadd "$ANDROID_HOME/$_sdk_dir"
+      done
+      unset _sdk_dir
 
       # pyenv: put bin + shims on PATH now (so python/pip resolve), but DEFER the
       # costly `pyenv init` (shell function, rehash, completion, ~75ms) to the
